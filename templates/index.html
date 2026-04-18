@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>UVital Care Monitor</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #0f0f0f; color: #ddd; text-align: center; margin: 0; padding: 0; transition: background 0.5s; }
+        
+        /* Global Alert Banner */
+        #alert-banner { padding: 15px; font-weight: bold; font-size: 20px; display: none; margin-bottom: 20px; border-bottom: 3px solid rgba(0,0,0,0.2); }
+        .banner-danger { display: block !important; background: #cc0000; color: white; animation: blinker 1.5s linear infinite; }
+        .banner-warning { display: block !important; background: #e68a00; color: white; }
+        @keyframes blinker { 50% { opacity: 0.5; } }
+
+        .header { padding: 20px; }
+        h1 { color: #00d4ff; margin: 0; }
+        
+        .dashboard { display: flex; flex-wrap: wrap; justify-content: center; gap: 20px; max-width: 1200px; margin: 0 auto; padding: 20px; }
+        
+        /* Card Warning States */
+        .card { background: #1e1e1e; border-radius: 12px; border: 1px solid #333; padding: 25px; flex: 1 1 300px; transition: all 0.3s; }
+        .card-caution { border: 2px solid #ff9900 !important; box-shadow: 0 0 15px rgba(255, 153, 0, 0.3); }
+        .card-danger { border: 2px solid #ff0000 !important; box-shadow: 0 0 20px rgba(255, 0, 0, 0.4); background: #2d0000; }
+
+        .label { font-size: 13px; color: #888; text-transform: uppercase; letter-spacing: 1px; }
+        .data-box { font-size: 40px; font-weight: bold; color: #ffcc00; margin: 10px 0; }
+        .chart-container { height: 200px; width: 100%; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+    <div id="alert-banner"></div>
+
+    <div class="header">
+        <h1>UVital Care Dashboard</h1>
+        <p>Real-time data and monitoring</p>
+    </div>
+
+    <div class="dashboard">
+        <div id="card-dose" class="card">
+            <div class="label">Cumulative UV Dose (mJ/cm²)</div>
+            <div id="total_dose" class="data-box">0.0000</div>
+            <div id="dose-status" style="font-size: 12px; color: #00ff00;">● WITHIN SAFE LIMITS</div>
+        </div>
+
+        <div id="card-uv" class="card">
+            <div class="label">Live UV Intensity</div>
+            <div id="uv_intensity" class="data-box">0.00</div>
+            <div class="chart-container"><canvas id="uvChart"></canvas></div>
+        </div>
+
+        <div id="card-heat" class="card">
+            <div class="label">Heat Index (Feels Like)</div>
+            <div id="heat_index" class="data-box">0.0°C</div>
+            <div class="chart-container"><canvas id="heatChart"></canvas></div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        const UV_LIMIT = 20.0; // MED for Skin Type 1
+        
+        // Setup Charts (Simplified for this example)
+        const ctxUv = document.getElementById('uvChart').getContext('2d');
+        const uvChart = new Chart(ctxUv, { type: 'line', data: { labels: [], datasets: [{ data: [], borderColor: '#ffcc00', fill: true, backgroundColor: 'rgba(255, 204, 0, 0.1)', tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, scales: { x: { display: false }, y: { display: true } }, plugins: { legend: { display: false } } } });
+        
+        const ctxHeat = document.getElementById('heatChart').getContext('2d');
+        const heatChart = new Chart(ctxHeat, { type: 'line', data: { labels: [], datasets: [{ data: [], borderColor: '#ff6600', fill: true, backgroundColor: 'rgba(255, 102, 0, 0.1)', tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, scales: { x: { display: false }, y: { display: true } }, plugins: { legend: { display: false } } } });
+
+        socket.on('serial_data', function(msg) {
+            // 1. Update Values
+            document.getElementById('uv_intensity').innerHTML = msg.uv.toFixed(2);
+            document.getElementById('total_dose').innerHTML = msg.dose.toFixed(4);
+            document.getElementById('heat_index').innerHTML = msg.heat_index.toFixed(1) + "°C";
+
+            // 2. Update Charts
+            if(uvChart.data.labels.length > 30) { uvChart.data.labels.shift(); uvChart.data.datasets[0].data.shift(); }
+            uvChart.data.labels.push(""); uvChart.data.datasets[0].data.push(msg.uv); uvChart.update('none');
+
+            if(heatChart.data.labels.length > 30) { heatChart.data.labels.shift(); heatChart.data.datasets[0].data.shift(); }
+            heatChart.data.labels.push(""); heatChart.data.datasets[0].data.push(msg.heat_index); heatChart.update('none');
+
+            // 3. WARNING LOGIC
+            let banner = document.getElementById('alert-banner');
+            let cardDose = document.getElementById('card-dose');
+            let cardHeat = document.getElementById('card-heat');
+            let cardUv = document.getElementById('card-uv');
+
+            // RESET STATES
+            banner.className = ""; banner.innerHTML = "";
+            cardDose.className = "card"; cardHeat.className = "card"; cardUv.className = "card";
+
+            // DANGER: UV DOSE REACHED
+            if (msg.dose >= UV_LIMIT) {
+                banner.className = "banner-danger";
+                banner.innerHTML = "🚨 CRITICAL DANGER: MAXIMUM UV EXPOSURE REACHED. SEEK SHADE IMMEDIATELY.";
+                cardDose.className = "card card-danger";
+                document.getElementById('dose-status').innerHTML = "● EXPOSURE LIMIT EXCEEDED";
+                document.getElementById('dose-status').style.color = "#ff3333";
+            } 
+            // CAUTION: HIGH HEAT OR INTENSE SUN
+            else if (msg.heat_index > 32.0 || msg.uv > 7.0) {
+                banner.className = "banner-warning";
+                banner.innerHTML = "⚠️ WARNING: HIGH ENVIRONMENTAL STRESS DETECTED (HEAT/UV).";
+                if(msg.heat_index > 32.0) cardHeat.className = "card card-caution";
+                if(msg.uv > 7.0) cardUv.className = "card card-caution";
+            }
+        });
+    </script>
+</body>
+</html>
